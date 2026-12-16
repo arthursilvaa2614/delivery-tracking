@@ -34,23 +34,23 @@ Abra **http://localhost:3000** e use:
 │  FRONTEND (HTML + JS)     :3000                                        │
 │  entregador.html · cliente.html · painel.html                          │
 │  Leaflet/OpenStreetMap · EventSource (SSE)                             │
-└────────────┬───────────────────────────────────────────────────────────┘
+└────────────┬─────────────────────────────────────────────────────────────┘
              │  HTTPS  ·  REST (/api/*)  +  SSE (/api/stream)
              ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
-│  API GATEWAY              gateway/gateway.js  ·  porta 3000             │
+│  API GATEWAY              gateway/gateway.js  ·  porta 3000            │
 │  · serve os arquivos estáticos                                         │
-│  · rate limiting por IP (600 req/min)                                   │
+│  · rate limiting por IP (600 req/min)                                  │
 │  · encaminha /api/* → backend (proxy reverso, preserva SSE)            │
-└────────────┬───────────────────────────────────────────────────────────┘
+└────────────┬─────────────────────────────────────────────────────────────┘
              │  HTTP interno 127.0.0.1:3001
              ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
 │  BACKEND / SERVIÇO        backend/server.js  ·  porta 3001             │
-│  · regras de negócio (criar, aceitar, posicionar, concluir)             │
-│  · autenticação por API key (header X-API-Key)                          │
+│  · regras de negócio (criar, aceitar, posicionar, concluir)            │
+│  · autenticação por API key (header X-API-Key)                         │
 │  · broadcast de eventos: posicao · status · nova_entrega               │
-└────────────┬───────────────────────────────────────────────────────────┘
+└────────────┬─────────────────────────────────────────────────────────────┘
              │  SQL
              ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
