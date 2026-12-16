@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rastreamento de Entregas em Tempo Real</title>
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <span class="ponto"></span>
+      <h1>Rastreamento de Entregas em Tempo Real</h1>
+    </div>
+    <nav class="nav">
+      <a href="/" class="ativo">Início</a>
+      <a href="entregador.html">App do Entregador</a>
+      <a href="cliente.html">Rastrear Pedido</a>
+      <a href="painel.html">Painel da Operação</a>
+    </nav>
+  </header>
+
+  <main class="conteudo">
+    <section class="hero">
+      <h1>📍 Entregas acompanhadas minuto a minuto</h1>
+      <p>
+        Projeto completo em três camadas: o <strong>app do entregador</strong> envia a posição GPS,
+        o <strong>API gateway/backend</strong> valida, processa e difunde os eventos, e o
+        <strong>banco de dados</strong> guarda o histórico — tudo atualizando o mapa em tempo real
+        via <strong>SSE (Server-Sent Events)</strong>.
+      </p>
+    </section>
+
+    <section class="cards mt2">
+      <a class="card-link" href="entregador.html">
+        <div class="icone">🛵</div>
+        <h3>App do Entregador</h3>
+        <p>Seleciona o entregador, aceita pedidos, envia a posição GPS (real ou simulada) e conclui a entrega.</p>
+      </a>
+      <a class="card-link" href="cliente.html">
+        <div class="icone">📦</div>
+        <h3>Rastrear Pedido</h3>
+        <p>O cliente digita o código (ex.: BR10001) e acompanha o mapa e a linha do tempo ao vivo.</p>
+      </a>
+      <a class="card-link" href="painel.html">
+        <div class="icone">🗂️</div>
+        <h3>Painel da Operação</h3>
+        <p>Visão geral de todas as entregas, criação de novos pedidos e monitoramento em tempo real.</p>
+      </a>
+    </section>
+
+    <section class="grade grade-2 mt2">
+      <div class="cartao">
+        <h2>▶️ Como executar</h2>
+        <p style="color:var(--texto-2);font-size:14px;line-height:1.7">
+          Requisito: <strong>Node.js 18+</strong> (sem dependências para instalar).
+        </p>
+        <div class="log" style="height:auto">npm start            <span style="color:#94a3b8"># sobe gateway (:3000) + backend (:3001)</span>
+npm run simulador     <span style="color:#94a3b8"># opcional: anima as rotas</span></div>
+        <p style="color:var(--texto-2);font-size:13.5px;line-height:1.7">
+          Depois abra <code>http://localhost:3000</code>.<br>
+          Rastreie os códigos <code>BR10001</code> e <code>BR10003</code> (em trânsito)
+          ou aceite os pendentes <code>BR10004</code> e <code>BR10005</code>.
+        </p>
+      </div>
+
+      <div class="cartao">
+        <h2>🔑 API de demonstração</h2>
+        <table class="tabela">
+          <thead>
+            <tr><th>Entregador</th><th>API key (X-API-Key)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Carlos Silva</td><td><code>demo-key-carlos</code></td></tr>
+            <tr><td>Ana Oliveira</td><td><code>demo-key-ana</code></td></tr>
+            <tr><td>João Pereira</td><td><code>demo-key-joao</code></td></tr>
+          </tbody>
+        </table>
+        <h3 class="mt">Principais endpoints</h3>
+        <table class="tabela">
+          <tbody>
+            <tr><td><code>GET /api/entregas</code></td><td>lista com filtros</td></tr>
+            <tr><td><code>POST /api/entregas</code></td><td>cria pedido</td></tr>
+            <tr><td><code>GET /api/entregas/codigo/:c</code></td><td>rastreio público</td></tr>
+            <tr><td><code>POST /api/entregas/:id/aceitar</code></td><td>entregador aceita</td></tr>
+            <tr><td><code>POST /api/entregas/:id/posicao</code></td><td>envia GPS</td></tr>
+            <tr><td><code>POST /api/entregas/:id/status</code></td><td>muda status</td></tr>
+            <tr><td><code>GET /api/stream</code></td><td>SSE em tempo real</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="rodape">
+    Projeto didático · HTML + Node.js sem dependências · SQLite nativo · SSE + Leaflet
+  </footer>
+</body>
+</html>

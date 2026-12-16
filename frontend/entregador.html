@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>App do Entregador · Rastreamento</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <span class="ponto"></span>
+      <h1>🛵 App do Entregador</h1>
+    </div>
+    <nav class="nav">
+      <a href="/">Início</a>
+      <a href="entregador.html" class="ativo">App do Entregador</a>
+      <a href="cliente.html">Rastrear Pedido</a>
+      <a href="painel.html">Painel da Operação</a>
+    </nav>
+  </header>
+
+  <main class="conteudo">
+    <!-- identificação do entregador -->
+    <section class="cartao">
+      <div class="grade grade-380">
+        <div>
+          <h3>Identificação</h3>
+          <label for="selEntregador">Entregador</label>
+          <select id="selEntregador"></select>
+
+          <label for="txtChave">API key (X-API-Key)</label>
+          <input id="txtChave" type="text" placeholder="demo-key-carlos" autocomplete="off">
+
+          <div class="aviso mt">
+            Em <strong>modo demonstração</strong> o app anima a rota automaticamente.
+            Desmarque para usar o <strong>GPS real</strong> do dispositivo (navegadores pedem permissão de localização).
+          </div>
+
+          <label style="display:flex;align-items:center;gap:8px;margin-top:12px">
+            <input type="checkbox" id="chkDemo" checked style="width:auto">
+            Modo demonstração (simular GPS)
+          </label>
+
+          <div class="acoes" style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+            <button class="botao verde" id="btnIniciar">▶ Iniciar trajeto</button>
+            <button class="botao vermelho" id="btnParar" disabled>■ Parar</button>
+            <button class="botao laranja" id="btnConcluir" disabled>✓ Concluir entrega</button>
+          </div>
+
+          <div class="metricas mt">
+            <div class="metrica"><div class="valor" id="mStatus">—</div><div class="rotulo">Status</div></div>
+            <div class="metrica"><div class="valor" id="mDist">—</div><div class="rotulo">Dist. restante</div></div>
+            <div class="metrica"><div class="valor" id="mVel">—</div><div class="rotulo">Velocidade</div></div>
+          </div>
+        </div>
+
+        <div>
+          <h3>Entregas</h3>
+          <div class="grade grade-2" style="gap:14px">
+            <div>
+              <h3 style="margin-bottom:8px">📌 Minhas entregas</h3>
+              <div id="listaMinhas"></div>
+            </div>
+            <div>
+              <h3 style="margin-bottom:8px">🆕 Disponíveis (pendentes)</h3>
+              <div id="listaDisponiveis"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- mapa + log -->
+    <section class="grade grade-360 mt2">
+      <div class="cartao">
+        <h3>Log de envios ao backend</h3>
+        <div class="log" id="log">aguardando início do trajeto...</div>
+        <div class="aviso mt" id="avisoConexao">● Conectando ao servidor de tempo real...</div>
+      </div>
+      <div class="mapa altura-alta" id="mapa"></div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/comum.js"></script>
+  <script>
+    /* =========================================================
+       Estado da tela
+       ========================================================= */
+    let entregador = null;
+    let chave = '';
+    let entregaAtiva = null;
+    let mapa, marcadorAtual, marcadorOrigem, marcadorDestino, linhaRota, trilha;
+    let watchId = null, timerDemo = null, ultimaEnvio = 0, stream = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function registrar(texto, tipo = 'info') {
+      const log = $('log');
+      const hora = formatarHora(new Date().toISOString());
+      log.textContent = `[${hora}] ${texto}\n` + log.textContent;
+      if (tipo === 'erro') log.style.color = '#fca5a5';
+      else log.style.color = '#7dd3fc';
+    }
+
+    /* =========================================================
+       Carregamento inicial
+       ========================================================= */
+    async function iniciar() {
+      mapa = criarMapa($('mapa'));
+
+      const entregadores = await api('/entregadores');
+      $('selEntregador').innerHTML = entregadores
+        .map((e) => `<option value="${e.id}">${escapeHtml(e.nome)} — ${escapeHtml(e.veiculo || '')}</option>`)
+        .join('');
+
+      await selecionarEntregador();
+      $('selEntregador').addEventListener('change', selecionarEntregador);
+
+      stream = abrirStream({
+        onConexao: () => {
+          $('avisoConexao').className = 'aviso sucesso mt';
+          $('avisoConexao').textContent = '● Conectado ao servidor de tempo real (SSE).';
+        },
+        onErro: (msg) => {
+          $('avisoConexao').className = 'aviso erros mt';
+          $('avisoConexao').textContent = '● ' + msg;
+        },
+        onStatus: (ev) => {
+          if (entregaAtiva && ev.entrega_id === entregaAtiva.id) {
+            entregaAtiva.status = ev.status;
+            atualizarPainelStatus();
+            registrar(`status → ${ROTULO_STATUS[ev.status]}`);
+            if (['entregue', 'cancelada'].includes(ev.status)) pararTrajeto(false);
+            carregarEntregas();
+          }
+        },
+      });
+
+      $('btnIniciar').addEventListener('click', iniciarTrajeto);
+      $('btnParar').addEventListener('click', () => pararTrajeto(true));
+      $('btnConcluir').addEventListener('click', concluirEntrega);
+    }
+
+    async function selecionarEntregador() {
+      const id = Number($('selEntregador').value);
+      const lista = await api('/entregadores');
+      entregador = lista.find((e) => e.id === id) || lista[0];
+      if (!chave) $('txtChave').value = entregador.chave_api; // conveniência no modo demo
+      chave = $('txtChave').value.trim();
+      await carregarEntregas();
+    }
+
+    $('txtChave').addEventListener('change', () => {
+      chave = $('txtChave').value.trim();
+      carregarEntregas();
+    });
+
+    /* =========================================================
+       Listagem de entregas
+       ========================================================= */
+    async function carregarEntregas() {
+      chave = $('txtChave').value.trim() || chave;
+      const [minhas, disponiveis] = await Promise.all([
+        api(`/entregas?entregador_id=${entregador.id}`),
+        api('/entregas?status=pendente'),
+      ]);
+
+      const minhasFiltradas = minhas.filter((e) => e.status !== 'entregue' && e.status !== 'cancelada');
+
+      $('listaMinhas').innerHTML = minhasFiltradas.length
+        ? minhasFiltradas.map(cartaoEntrega).join('')
+        : '<p class="vazio">Nenhuma entrega em aberto.</p>';
+
+      $('listaDisponiveis').innerHTML = disponiveis.length
+        ? disponiveis.map(cartaoDisponivel).join('')
+        : '<p class="vazio">Nenhum pedido pendente.</p>';
+
+      document.querySelectorAll('[data-aceitar]').forEach((btn) =>
+        btn.addEventListener('click', () => aceitarEntrega(Number(btn.dataset.aceitar)))
+      );
+      document.querySelectorAll('[data-iniciar]').forEach((btn) =>
+        btn.addEventListener('click', () => escolherEntrega(Number(btn.dataset.iniciar)))
+      );
+    }
+
+    function cartaoEntrega(e) {
+      return `
+        <div class="item">
+          <div class="topo-item">
+            <span class="codigo">${e.codigo}</span>
+            ${badgeStatus(e.status)}
+          </div>
+          <div class="rota">📍 ${escapeHtml(e.origem)}<br>🏁 ${escapeHtml(e.destino)}</div>
+          <div class="acoes">
+            <button class="botao mini" data-iniciar="${e.id}">${e.status === 'aceita' ? '▶ Iniciar' : '👁 Ver no mapa'}</button>
+          </div>
+        </div>`;
+    }
+
+    function cartaoDisponivel(e) {
+      return `
+        <div class="item">
+          <div class="topo-item">
+            <span class="codigo">${e.codigo}</span>
+            ${badgeStatus(e.status)}
+          </div>
+          <div class="rota">📍 ${escapeHtml(e.origem)}<br>🏁 ${escapeHtml(e.destino)}</div>
+          <div class="acoes">
+            <button class="botao mini verde" data-aceitar="${e.id}">✓ Aceitar entrega</button>
+          </div>
+        </div>`;
+    }
+
+    async function aceitarEntrega(id) {
+      try {
+        chave = $('txtChave').value.trim();
+        await api(`/entregas/${id}/aceitar`, { metodo: 'POST', chave });
+        registrar(`entrega aceita (id ${id})`);
+        await carregarEntregas();
+        escolherEntrega(id);
+      } catch (erro) {
+        alert('Não foi possível aceitar: ' + erro.message);
+      }
+    }
+
+    /* =========================================================
+       Mapa da entrega ativa
+       ========================================================= */
+    async function escolherEntrega(id) {
+      entregaAtiva = await api(`/entregas/${id}`);
+      desenharRota();
+      atualizarPainelStatus();
+      $('btnIniciar').disabled = false;
+      registrar(`entrega ${entregaAtiva.codigo} selecionada`);
+    }
+
+    function desenharRota() {
+      if (marcadorOrigem) { mapa.removeLayer(marcadorOrigem); mapa.removeLayer(marcadorDestino); mapa.removeLayer(linhaRota); }
+      if (trilha) mapa.removeLayer(trilha);
+      if (marcadorAtual) mapa.removeLayer(marcadorAtual);
+
+      const e = entregaAtiva;
+      marcadorOrigem = L.circleMarker([e.lat_origem, e.lng_origem], {
+        radius: 9, color: '#0b1220', weight: 2, fillColor: '#22c55e', fillOpacity: 1,
+      }).bindTooltip('Origem: ' + e.origem).addTo(mapa);
+
+      marcadorDestino = L.circleMarker([e.lat_destino, e.lng_destino], {
+        radius: 9, color: '#0b1220', weight: 2, fillColor: '#ef4444', fillOpacity: 1,
+      }).bindTooltip('Destino: ' + e.destino).addTo(mapa);
+
+      linhaRota = L.polyline(
+        [[e.lat_origem, e.lng_origem], [e.lat_destino, e.lng_destino]],
+        { color: '#60a5fa', weight: 3, dashArray: '7 9' }
+      ).addTo(mapa);
+
+      trilha = L.polyline([], { color: '#22c55e', weight: 5, opacity: .85 }).addTo(mapa);
+
+      if (e.posicao_atual) {
+        trilha.addLatLng([e.posicao_atual.lat, e.posicao_atual.lng]);
+        criarMarcadorAtual(e.posicao_atual.lat, e.posicao_atual.lng);
+      } else {
+        criarMarcadorAtual(e.lat_origem, e.lng_origem);
+      }
+
+      mapa.fitBounds(linhaRota.getBounds().pad(0.35));
+    }
+
+    function criarMarcadorAtual(lat, lng) {
+      marcadorAtual = L.marker([lat, lng], { icon: iconeVeiculo() })
+        .bindTooltip(entregaAtiva.codigo)
+        .addTo(mapa);
+    }
+
+    /* =========================================================
+       Envio de posição (GPS real ou demonstração)
+       ========================================================= */
+    function iniciarTrajeto() {
+      if (!entregaAtiva) { alert('Selecione uma entrega primeiro (botão "Iniciar" em Minhas entregas).'); return; }
+      if (['entregue', 'cancelada'].includes(entregaAtiva.status)) { alert('Esta entrega já foi finalizada.'); return; }
+
+      pararTrajeto(false);
+      $('btnParar').disabled = false;
+      $('btnIniciar').disabled = true;
+      registrar(`trajecto iniciado — ${$('chkDemo').checked ? 'modo demonstração' : 'GPS real'}`);
+
+      if ($('chkDemo').checked) iniciarDemo();
+      else iniciarGps();
+    }
+
+    function iniciarDemo() {
+      const e = entregaAtiva;
+      let fracao = 0;
+
+      if (e.posicao_atual) {
+        const dLon = (e.lat_destino - e.lat_origem) || 1e-6;
+        fracao = Math.min(0.98, Math.max(0, (e.posicao_atual.lat - e.lat_origem) / dLon));
+      }
+
+      timerDemo = setInterval(() => {
+        fracao = Math.min(1, fracao + 0.035);
+        const lat = e.lat_origem + (e.lat_destino - e.lat_origem) * fracao;
+        const lng = e.lng_origem + (e.lng_destino - e.lng_origem) * fracao;
+        const velocidade = 22 + Math.random() * 16;
+        aplicarPosicao(lat, lng, velocidade, 45);
+
+        if (fracao >= 1) {
+          pararTrajeto(false);
+          registrar('📍 destino alcançado — concluindo entrega automaticamente');
+          concluirEntrega();
+        }
+      }, 2500);
+    }
+
+    function iniciarGps() {
+      if (!navigator.geolocation) {
+        alert('Este navegador não suporta geolocalização. Use o modo demonstração.');
+        pararTrajeto(false);
+        return;
+      }
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => aplicarPosicao(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          pos.coords.speed != null ? pos.coords.speed * 3.6 : null,
+          pos.coords.heading
+        ),
+        (erro) => {
+          registrar(`erro de geolocalização: ${erro.message}`, 'erro');
+          pararTrajeto(false);
+        },
+        { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+      );
+    }
+
+    function aplicarPosicao(lat, lng, velocidade, rumo) {
+      if (marcadorAtual) marcadorAtual.setLatLng([lat, lng]);
+      if (trilha) trilha.addLatLng([lat, lng]);
+      mapa.panTo([lat, lng], { animate: true, duration: .6 });
+
+      const restante = distanciaKm({ lat, lng }, { lat: entregaAtiva.lat_destino, lng: entregaAtiva.lng_destino });
+      $('mDist').textContent = restante < 1 ? `${Math.round(restante * 1000)} m` : `${restante.toFixed(2)} km`;
+      $('mVel').textContent = velocidade ? `${Math.round(velocidade)} km/h` : '—';
+
+      enviarPosicao(lat, lng, velocidade, rumo);
+    }
+
+    async function enviarPosicao(lat, lng, velocidade, rumo) {
+      const agora = Date.now();
+      if (agora - ultimaEnvio < 2500) return; // limita o tráfego
+      ultimaEnvio = agora;
+
+      try {
+        chave = $('txtChave').value.trim();
+        await api(`/entregas/${entregaAtiva.id}/posicao`, {
+          metodo: 'POST',
+          chave,
+          corpo: { lat, lng, velocidade, rumo },
+        });
+        registrar(`POST /posicao  lat ${lat.toFixed(5)}, lng ${lng.toFixed(5)}  ✔`);
+      } catch (erro) {
+        registrar(`falha ao enviar posição: ${erro.message}`, 'erro');
+      }
+    }
+
+    function pararTrajeto(notificar = true) {
+      if (timerDemo) { clearInterval(timerDemo); timerDemo = null; }
+      if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+      $('btnParar').disabled = true;
+      $('btnIniciar').disabled = !entregaAtiva;
+      if (notificar) registrar('✋ envio de posição parado');
+    }
+
+    async function concluirEntrega() {
+      if (!entregaAtiva) return;
+      try {
+        chave = $('txtChave').value.trim();
+        await api(`/entregas/${entregaAtiva.id}/status`, {
+          metodo: 'POST',
+          chave,
+          corpo: { status: 'entregue' },
+        });
+        registrar(`entrega ${entregaAtiva.codigo} concluída ✔`);
+        pararTrajeto(false);
+        await carregarEntregas();
+        $('mStatus').textContent = 'Entregue';
+      } catch (erro) {
+        alert('Erro ao concluir: ' + erro.message);
+      }
+    }
+
+    function atualizarPainelStatus() {
+      $('mStatus').textContent = ROTULO_STATUS[entregaAtiva.status] || entregaAtiva.status;
+    }
+
+    iniciar().catch((erro) => {
+      console.error(erro);
+      alert('Falha ao carregar a tela: ' + erro.message);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rastrear Pedido · Rastreamento em Tempo Real</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <span class="ponto"></span>
+      <h1>📦 Rastrear Pedido</h1>
+    </div>
+    <nav class="nav">
+      <a href="/">Início</a>
+      <a href="entregador.html">App do Entregador</a>
+      <a href="cliente.html" class="ativo">Rastrear Pedido</a>
+      <a href="painel.html">Painel da Operação</a>
+    </nav>
+  </header>
+
+  <main class="conteudo">
+    <section class="cartao">
+      <div class="grade grade-360">
+        <div>
+          <h2>Consultar código de rastreamento</h2>
+          <label for="txtCodigo">Código do pedido</label>
+          <div class="linha">
+            <input id="txtCodigo" type="text" placeholder="BR10001" value="BR10001">
+            <button class="botao" id="btnRastrear" style="flex:0 0 auto">🔍 Rastrear</button>
+          </div>
+          <p style="font-size:12.5px;color:var(--texto-2);margin-top:8px">
+            Códigos de demonstração: <code>BR10001</code>, <code>BR10003</code> (em trânsito),
+            <code>BR10002</code> (entregue), <code>BR10004</code> (pendente).
+          </p>
+
+          <div id="infoEntrega" class="mt" hidden>
+            <div class="item">
+              <div class="topo-item">
+                <span class="codigo" id="iCodigo">—</span>
+                <span id="iStatus"></span>
+              </div>
+              <div class="rota" id="iRota"></div>
+            </div>
+
+            <div class="metricas">
+              <div class="metrica"><div class="valor" id="mRestante">—</div><div class="rotulo">Distância restante</div></div>
+              <div class="metrica"><div class="valor" id="mEta">—</div><div class="rotulo">Chegada estimada</div></div>
+              <div class="metrica"><div class="valor" id="mEntregador">—</div><div class="rotulo">Entregador</div></div>
+            </div>
+
+            <h3 class="mt">Linha do tempo</h3>
+            <ul class="tempo" id="linhaTempo"></ul>
+          </div>
+
+          <div class="aviso mt" id="avisoStream">● Conectando ao servidor de tempo real...</div>
+          <div class="aviso erros mt" id="avisoErro" hidden></div>
+        </div>
+
+        <div class="mapa altura-alta" id="mapa"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/comum.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let mapa, entrega = null, stream = null;
+    let marcadorOrigem, marcadorDestino, marcadorVeiculo, linhaRota, trilha;
+
+    function erro(msg) {
+      $('avisoErro').hidden = false;
+      $('avisoErro').textContent = '⚠ ' + msg;
+    }
+
+    async function rastrear() {
+      $('avisoErro').hidden = true;
+      const codigo = $('txtCodigo').value.trim().toUpperCase();
+      if (!codigo) return erro('Digite o código do pedido.');
+
+      try {
+        entrega = await api(`/entregas/codigo/${encodeURIComponent(codigo)}`);
+      } catch (e) {
+        $('infoEntrega').hidden = true;
+        return erro(e.message);
+      }
+
+      $('infoEntrega').hidden = false;
+      renderizar();
+      try {
+        desenharMapa();
+      } catch (e) {
+        return erro(e.message);
+      }
+    }
+
+    function renderizar() {
+      const e = entrega;
+      $('iCodigo').textContent = e.codigo;
+      $('iStatus').innerHTML = badgeStatus(e.status);
+      $('iRota').innerHTML = `📍 ${escapeHtml(e.origem)}<br>🏁 ${escapeHtml(e.destino)}<br>
+        <span style="font-size:12px">Cliente: ${escapeHtml(e.cliente_nome || '—')}</span>`;
+      $('mEntregador').textContent = (e.entregador_nome || '—').split(' ')[0];
+
+      // linha do tempo
+      $('linhaTempo').innerHTML = e.eventos
+        .map((ev) => `
+          <li class="${ev.tipo === 'entregue' ? 'ok' : ''}">
+            <div class="quando">${formatarData(ev.criado_em)}</div>
+            <div class="o-que">${escapeHtml(ev.descricao)}</div>
+          </li>`)
+        .join('');
+
+      atualizarDistancia();
+    }
+
+    function atualizarDistancia() {
+      if (!entrega) return;
+      const atual = entrega.posicao_atual
+        ? { lat: entrega.posicao_atual.lat, lng: entrega.posicao_atual.lng }
+        : { lat: entrega.lat_origem, lng: entrega.lng_origem };
+
+      const restante = distanciaKm(atual, { lat: entrega.lat_destino, lng: entrega.lng_destino });
+      $('mRestante').textContent = restante < 1 ? `${Math.round(restante * 1000)} m` : `${restante.toFixed(2)} km`;
+      $('mEta').textContent = entrega.status === 'entregue' ? 'Concluída' : `${etaMinutos(restante)} min`;
+    }
+
+    function desenharMapa() {
+      const e = entrega;
+
+      if (!mapa) mapa = criarMapa($('mapa'));
+      [marcadorOrigem, marcadorDestino, marcadorVeiculo, linhaRota, trilha].forEach((c) => c && mapa.removeLayer(c));
+
+      marcadorOrigem = L.circleMarker([e.lat_origem, e.lng_origem], {
+        radius: 9, color: '#0b1220', weight: 2, fillColor: '#22c55e', fillOpacity: 1,
+      }).bindTooltip('Origem').addTo(mapa);
+
+      marcadorDestino = L.circleMarker([e.lat_destino, e.lng_destino], {
+        radius: 9, color: '#0b1220', weight: 2, fillColor: '#ef4444', fillOpacity: 1,
+      }).bindTooltip('Destino: ' + e.destino).addTo(mapa);
+
+      linhaRota = L.polyline(
+        [[e.lat_origem, e.lng_origem], [e.lat_destino, e.lng_destino]],
+        { color: '#60a5fa', weight: 3, dashArray: '7 9' }
+      ).addTo(mapa);
+
+      trilha = L.polyline([], { color: '#22c55e', weight: 5, opacity: .85 }).addTo(mapa);
+      (e.historico_posicoes || []).forEach((p) => trilha.addLatLng([p.lat, p.lng]));
+
+      const ponto = e.posicao_atual || { lat: e.lat_origem, lng: e.lng_origem };
+      marcadorVeiculo = L.marker([ponto.lat, ponto.lng], { icon: iconeVeiculo() })
+        .bindTooltip(e.codigo)
+        .addTo(mapa);
+
+      mapa.fitBounds(linhaRota.getBounds().pad(0.35));
+    }
+
+    /* ---------------- tempo real ---------------- */
+    function conectarStream() {
+      if (stream) stream.close();
+      stream = abrirStream({
+        onConexao: () => {
+          $('avisoStream').className = 'aviso sucesso mt';
+          $('avisoStream').textContent = '● Ao vivo: atualizações chegam em tempo real.';
+        },
+        onErro: (msg) => {
+          $('avisoStream').className = 'aviso erros mt';
+          $('avisoStream').textContent = '● ' + msg;
+        },
+        onPosicao: (ev) => {
+          if (!entrega || ev.entrega_id !== entrega.id) return;
+
+          entrega.posicao_atual = { lat: ev.lat, lng: ev.lng, velocidade: ev.velocidade };
+          if (ev.status) entrega.status = ev.status;
+
+          if (marcadorVeiculo) marcadorVeiculo.setLatLng([ev.lat, ev.lng]);
+          if (trilha) trilha.addLatLng([ev.lat, ev.lng]);
+          mapa.panTo([ev.lat, ev.lng], { animate: true, duration: .8 });
+
+          $('iStatus').innerHTML = badgeStatus(entrega.status);
+          atualizarDistancia();
+        },
+        onStatus: async (ev) => {
+          if (!entrega || ev.entrega_id !== entrega.id) return;
+          // recarrega para buscar a nova linha do tempo
+          try {
+            entrega = await api(`/entregas/${entrega.id}`);
+            renderizar();
+            if (marcadorVeiculo && entrega.posicao_atual) {
+              marcadorVeiculo.setLatLng([entrega.posicao_atual.lat, entrega.posicao_atual.lng]);
+            }
+          } catch { /* silencioso */ }
+        },
+      });
+    }
+
+    $('btnRastrear').addEventListener('click', rastrear);
+    $('txtCodigo').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') rastrear(); });
+
+    conectarStream();
+    rastrear().catch(() => { /* primeira carga já trata erros */ });
+  </script>
+</body>
+</html>

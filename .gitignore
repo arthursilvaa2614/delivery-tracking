@@ -1,0 +1,14 @@
+# dados do banco criados em runtime
+dados/
+
+# dependências (o projeto não usa, mas por segurança)
+node_modules/
+
+# logs e sistema
+*.log
+Thumbs.db
+.DS_Store
+
+# editores
+.vscode/
+.idea/

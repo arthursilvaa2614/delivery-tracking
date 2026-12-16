@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Painel da Operação · Rastreamento</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <span class="ponto"></span>
+      <h1>🗂️ Painel da Operação</h1>
+    </div>
+    <nav class="nav">
+      <a href="/">Início</a>
+      <a href="entregador.html">App do Entregador</a>
+      <a href="cliente.html">Rastrear Pedido</a>
+      <a href="painel.html" class="ativo">Painel da Operação</a>
+    </nav>
+  </header>
+
+  <main class="conteudo">
+    <!-- métricas -->
+    <section class="metricas">
+      <div class="metrica"><div class="valor" id="kTotal">0</div><div class="rotulo">Total de entregas</div></div>
+      <div class="metrica"><div class="valor" id="kTransito">0</div><div class="rotulo">Em trânsito</div></div>
+      <div class="metrica"><div class="valor" id="kPendente">0</div><div class="rotulo">Pendentes</div></div>
+      <div class="metrica"><div class="valor" id="kEntregue">0</div><div class="rotulo">Entregues</div></div>
+      <div class="metrica"><div class="valor" id="kStream" style="font-size:14px;padding-top:6px">● conectando</div><div class="rotulo">Tempo real</div></div>
+    </section>
+
+    <section class="grade grade-360 mt2">
+      <!-- lista + criação -->
+      <div>
+        <div class="cartao">
+          <h2>Criar nova entrega</h2>
+          <label for="fCliente">Cliente</label>
+          <select id="fCliente"></select>
+          <label for="fOrigem">Origem</label>
+          <input id="fOrigem" type="text" placeholder="Av. Paulista, 1000">
+          <label for="fDestino">Destino</label>
+          <input id="fDestino" type="text" placeholder="Rua Augusta, 500">
+          <div class="linha">
+            <div>
+              <label for="fLat">Latitude destino</label>
+              <input id="fLat" type="text" placeholder="-23.5505 (opcional)">
+            </div>
+            <div>
+              <label for="fLng">Longitude destino</label>
+              <input id="fLng" type="text" placeholder="-46.6450 (opcional)">
+            </div>
+          </div>
+          <button class="botao mt" id="btnCriar" style="width:100%">＋ Criar entrega</button>
+          <div class="aviso sucesso mt" id="avisoCriar" hidden></div>
+        </div>
+
+        <div class="cartao mt2">
+          <h2>Entregas</h2>
+          <table class="tabela">
+            <thead>
+              <tr><th>Código</th><th>Rota</th><th>Status</th></tr>
+            </thead>
+            <tbody id="corpoTabela"></tbody>
+          </table>
+          <p class="vazio" id="tabelaVazia" hidden>Nenhuma entrega encontrada.</p>
+        </div>
+      </div>
+
+      <!-- mapa -->
+      <div class="mapa altura-alta" id="mapa"></div>
+    </section>
+
+    <section class="cartao mt2">
+      <h2>Eventos em tempo real</h2>
+      <div class="log" id="eventos" style="height:150px">aguardando eventos do servidor (SSE)...</div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/comum.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let mapa;
+    const marcadores = new Map(); // entrega_id -> circleMarker
+    let entregas = [];
+
+    function logEventos(texto) {
+      const el = $('eventos');
+      el.textContent = `[${formatarHora(new Date().toISOString())}] ${texto}\n` + el.textContent;
+    }
+
+    /* ---------------- carga inicial ---------------- */
+    async function carregar() {
+      const [lista, clientes] = await Promise.all([api('/entregas'), api('/clientes')]);
+
+      entregas = lista;
+      $('fCliente').innerHTML = clientes
+        .map((c) => `<option value="${c.id}">${escapeHtml(c.nome)}</option>`)
+        .join('');
+
+      renderizarTabela();
+      renderizarMarcadores();
+      renderizarMetricas();
+    }
+
+    function renderizarMetricas() {
+      $('kTotal').textContent = entregas.length;
+      $('kTransito').textContent = entregas.filter((e) => e.status === 'a_caminho').length;
+      $('kPendente').textContent = entregas.filter((e) => e.status === 'pendente').length;
+      $('kEntregue').textContent = entregas.filter((e) => e.status === 'entregue').length;
+    }
+
+    function renderizarTabela() {
+      const corpo = $('corpoTabela');
+      $('tabelaVazia').hidden = entregas.length > 0;
+
+      corpo.innerHTML = entregas.map((e) => `
+        <tr data-id="${e.id}">
+          <td><strong>${e.codigo}</strong><br><span style="color:var(--texto-2);font-size:12px">${escapeHtml(e.entregador_nome || 'sem entregador')}</span></td>
+          <td style="font-size:12.5px;color:var(--texto-2)">📍 ${escapeHtml(e.origem)}<br>🏁 ${escapeHtml(e.destino)}</td>
+          <td>${badgeStatus(e.status)}</td>
+        </tr>`).join('');
+
+      corpo.querySelectorAll('tr').forEach((linha) =>
+        linha.addEventListener('click', () => focarEntrega(Number(linha.dataset.id)))
+      );
+    }
+
+    function renderizarMarcadores() {
+      if (!mapa) mapa = criarMapa($('mapa'));
+
+      for (const [, m] of marcadores) mapa.removeLayer(m);
+      marcadores.clear();
+
+      for (const e of entregas) {
+        const ponto = e.posicao_atual || { lat: e.lat_origem, lng: e.lng_origem };
+        const m = marcadorEntrega(mapa, ponto.lat, ponto.lng, e.status, `${e.codigo} — ${ROTULO_STATUS[e.status]}`);
+        m.on('click', () => focarEntrega(e.id));
+        marcadores.set(e.id, m);
+      }
+
+      if (entregas.length) {
+        const bounds = L.latLngBounds(entregas.map((e) => [e.lat_origem, e.lng_origem]));
+        mapa.fitBounds(bounds.pad(0.3));
+      }
+    }
+
+    function focarEntrega(id) {
+      const e = entregas.find((x) => x.id === id);
+      if (!e || !mapa) return;
+      const ponto = e.posicao_atual || { lat: e.lat_origem, lng: e.lng_origem };
+      mapa.flyTo([ponto.lat, ponto.lng], 16, { duration: .8 });
+      marcadores.get(id)?.openTooltip();
+    }
+
+    /* ---------------- criação ---------------- */
+    $('btnCriar').addEventListener('click', async () => {
+      const corpo = {
+        cliente_id: Number($('fCliente').value),
+        origem: $('fOrigem').value.trim(),
+        destino: $('fDestino').value.trim(),
+      };
+      if (!corpo.origem || !corpo.destino) {
+        $('avisoCriar').className = 'aviso erros mt';
+        $('avisoCriar').hidden = false;
+        $('avisoCriar').textContent = 'Preencha origem e destino.';
+        return;
+      }
+      if ($('fLat').value) corpo.lat_destino = Number($('fLat').value);
+      if ($('fLng').value) corpo.lng_destino = Number($('fLng').value);
+
+      try {
+        const { entrega } = await api('/entregas', { metodo: 'POST', corpo });
+        $('avisoCriar').className = 'aviso sucesso mt';
+        $('avisoCriar').hidden = false;
+        $('avisoCriar').textContent = `Entrega ${entrega.codigo} criada com sucesso!`;
+        $('fOrigem').value = '';
+        $('fDestino').value = '';
+        $('fLat').value = '';
+        $('fLng').value = '';
+        await carregar();
+        focarEntrega(entrega.id);
+      } catch (e) {
+        $('avisoCriar').className = 'aviso erros mt';
+        $('avisoCriar').hidden = false;
+        $('avisoCriar').textContent = e.message;
+      }
+    });
+
+    /* ---------------- tempo real ---------------- */
+    abrirStream({
+      onConexao: () => {
+        $('kStream').textContent = '● ao vivo';
+        $('kStream').style.color = 'var(--verde)';
+        logEventos('conectado ao servidor de tempo real');
+      },
+      onErro: () => {
+        $('kStream').textContent = '● reconectando';
+        $('kStream').style.color = 'var(--laranja)';
+      },
+      onPosicao: (ev) => {
+        const m = marcadores.get(ev.entrega_id);
+        if (m) m.setLatLng([ev.lat, ev.lng]);
+        const e = entregas.find((x) => x.id === ev.entrega_id);
+        if (e) {
+          e.posicao_atual = { lat: ev.lat, lng: ev.lng };
+          e.status = ev.status;
+        }
+        logEventos(`posicao  entrega #${ev.entrega_id}  lat ${ev.lat.toFixed(5)} lng ${ev.lng.toFixed(5)}`);
+      },
+      onStatus: (ev) => {
+        logEventos(`status   entrega #${ev.entrega_id} → ${ev.status}`);
+        carregar();
+      },
+      onNovaEntrega: (ev) => {
+        logEventos(`nova entrega ${ev.entrega.codigo} registrada`);
+        carregar();
+      },
+    });
+
+    carregar().catch((e) => alert('Falha ao carregar: ' + e.message));
+  </script>
+</body>
+</html>

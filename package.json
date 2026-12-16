@@ -1,0 +1,24 @@
+{
+  "name": "rastreamento-entregas-tempo-real",
+  "version": "1.0.0",
+  "description": "Projeto de rastreamento de entregas em tempo real: app do entregador, API gateway/backend e banco de dados.",
+  "main": "iniciar.js",
+  "scripts": {
+    "start": "node iniciar.js",
+    "backend": "node backend/server.js",
+    "gateway": "node gateway/gateway.js",
+    "simulador": "node simulador.js"
+  },
+  "keywords": [
+    "rastreamento",
+    "entregas",
+    "tempo-real",
+    "sse",
+    "api-gateway",
+    "mapa"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  }
+}
